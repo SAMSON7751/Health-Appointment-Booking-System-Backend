@@ -1,0 +1,165 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: healthdb
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 10s
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Use Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Wait for Postgres
+        run: |
+          for i in {1..30}; do
+            pg_isready -h localhost -p 5432 -U postgres && break || sleep 1
+          done
+
+      - name: Set env for DB
+        run: |
+          echo "DATABASE_URL=postgresql://postgres:postgres@localhost:5432/healthdb" >> $GITHUB_ENV
+          echo "USE_JSON=false" >> $GITHUB_ENV
+
+      - name: Initialize database
+        run: npm run init-db
+
+      - name: Start server
+        run: |
+          nohup npm start &
+          sleep 2
+
+      - name: Health check
+        run: |
+          curl --fail http://localhost:3000/ || (echo "Health check failed" && exit 1)
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_USER: appuser
+          POSTGRES_PASSWORD: apassword
+          POSTGRES_DB: healthdb
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U appuser" --health-interval=10s --health-timeout=5s --health-retries=5
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Use Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Wait for Postgres
+        run: |
+          echo "Waiting for Postgres to be ready..."
+          for i in {1..10}; do
+            pg_isready -h localhost -p 5432 -U appuser && break || sleep 2
+          done
+        env:
+          PGPASSWORD: apassword
+
+      - name: Initialize DB
+        env:
+          DATABASE_URL: postgresql://appuser:apassword@localhost:5432/healthdb
+          JWT_SECRET: ci_secret
+        run: npm run init-db
+
+      - name: Start server
+        env:
+          DATABASE_URL: postgresql://appuser:apassword@localhost:5432/healthdb
+          JWT_SECRET: ci_secret
+        run: |
+          nohup npm run start > server.log 2>&1 &
+          sleep 3
+
+      - name: Health check
+        run: |
+          echo "Checking /"
+          curl -sSf http://localhost:3000/ || (cat server.log && exit 1)
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Use Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Cache node modules
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-node-${{ hashFiles('**/package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-node-
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Initialize DB (JSON or SQL depending on env)
+        run: npm run init-db
+
+      - name: Start server in background
+        run: |
+          nohup npm start &>/dev/null &
+
+      - name: Wait for server and health check
+        run: |
+          for i in {1..20}; do
+            if curl --silent --fail http://localhost:3000/; then
+              echo "Server is up"; exit 0
+            fi
+            sleep 1
+          done
+          echo "Server did not start in time"; exit 1
